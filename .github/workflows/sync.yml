@@ -21,3 +21,22 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python sync_content.py
+      # TikTok / Facebook:competitors 表里 tracker 填 TT 或 FB 的账号。
+      # 没有这类账号时这一步什么都不做、不花钱。失败也不挡住 IG 的结果。
+      - name: Sync TikTok competitors
+        continue-on-error: true
+        env:
+          TRACKER: TT
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TT_DOWNLOAD_VIDEOS: ${{ vars.TT_DOWNLOAD_VIDEOS }}
+        run: python sync_content.py
+      - name: Sync Facebook competitors
+        continue-on-error: true
+        env:
+          TRACKER: FB
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python sync_content.py

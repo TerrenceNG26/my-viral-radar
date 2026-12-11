@@ -5,7 +5,7 @@ Viral Posts Dashboard Generator
 Pulls the posts table from Supabase and bakes a static dashboard into
 docs/index.html for GitHub Pages.
 
-- Videos play inline via Instagram's official /embed/ iframe (never expires).
+- Videos play inline via each platform's official embed iframe (never expires).
 - Status writes go straight to Supabase from the browser using the anon key
   (baked into the page). RLS + a column-level grant limit anon to updating
   the status column only, so the key is safe to publish — no login needed.
@@ -27,7 +27,8 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")  # public key, baked
 # Falls back to sensible defaults so the page still builds before they're set.
 BRAND = os.environ.get("BRAND") or "爆款雷达"
 SYNC_DAY = os.environ.get("SYNC_DAY") or "每周"
-TRACKER_LABEL = {"IG": BRAND + " 竞对"}
+TRACKER_LABEL = {"IG": BRAND + " 竞对", "TT": BRAND + " 竞对 · TikTok",
+                 "FB": BRAND + " 竞对 · Facebook"}
 STATUSES = ["未处理", "拍摄中", "已处理", "跳过"]
 
 # comment-bait CTA patterns — require an explicit gated keyword:
@@ -63,13 +64,21 @@ def fetch_posts(key):
     return rows
 
 
+NON_PROFILE = ("p", "reel", "reels", "stories", "tv", "video", "videos",
+               "posts", "watch", "photo", "photos", "share", "groups")
+
+
 def _handle(name):
     """Normalise a competitor handle the way sync_content.py does, so the two
-    scripts always agree on what '@Nike' and 'instagram.com/nike/' mean."""
+    scripts always agree on what '@Nike', 'instagram.com/nike/',
+    'tiktok.com/@nike' and 'facebook.com/nike' mean."""
     n = (name or "").strip()
-    if "instagram.com" in n:
-        parts = [p for p in urllib.parse.urlparse(n).path.split("/") if p]
-        if not parts or parts[0] in ("p", "reel", "reels", "stories", "tv"):
+    if "/" in n or n.startswith("http"):
+        u = urllib.parse.urlparse(n if "://" in n else "https://" + n)
+        if u.path.rstrip("/").endswith("profile.php"):
+            return (urllib.parse.parse_qs(u.query).get("id") or [""])[0].lower()
+        parts = [p for p in u.path.split("/") if p]
+        if not parts or parts[0].lower() in NON_PROFILE:
             return ""
         n = parts[0]
     return n.lstrip("@").strip().lower()
@@ -109,6 +118,7 @@ def normalize(r):
     er = r.get("engagement_rate") or 0
     return {
         "id": post_id,
+        "plat": r.get("tracker") or "IG",
         "tracker": TRACKER_LABEL.get(r.get("tracker"), r.get("tracker") or "AI Competitors"),
         "competitor": r.get("competitor") or "",
         "caption": caption,
@@ -434,7 +444,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="empty" id="empty" style="display:none"><svg class="ic"><use href="#i-search"/></svg>没有符合条件的帖子</div>
   <div class="more" id="moreWrap" style="display:none"><button id="moreBtn">载入更多</button></div>
 </main>
-<footer>数据来源 Supabase · __SYNC_DAY__自动更新 · 状态更改即时同步全团队 · 视频由 Instagram 官方 embed 播放</footer>
+<footer>数据来源 Supabase · __SYNC_DAY__自动更新 · 状态更改即时同步全团队 · 视频由 Instagram / TikTok / Facebook 官方 embed 播放</footer>
 <div id="toast"></div>
 <script id="data" type="application/json">__DATA__</script>
 <script>
@@ -529,7 +539,7 @@ const io = new IntersectionObserver(entries => {
       const el = e.target, pid = el.dataset.pid;
       if (!el.querySelector('iframe')) {
         const f = document.createElement('iframe');
-        f.src = 'https://www.instagram.com/p/' + pid + '/embed/';
+        f.src = embedSrc(el.dataset.plat, pid, el.dataset.url);
         f.loading = 'lazy'; f.allow = 'autoplay; encrypted-media';
         el.appendChild(f);
       }
@@ -537,6 +547,25 @@ const io = new IntersectionObserver(entries => {
     }
   });
 }, { rootMargin: '400px' });
+
+// IG / TikTok / Facebook links and official embed players
+function embedSrc(plat, pid, url) {
+  if (plat === 'TT') return 'https://www.tiktok.com/embed/v2/' + pid.replace('tt_', '');
+  if (plat === 'FB') {
+    const u = url || '';
+    const kind = (u.includes('/reel') || u.includes('/videos/') || u.includes('/watch')) ? 'video' : 'post';
+    return 'https://www.facebook.com/plugins/' + kind + '.php?show_text=true&href=' + encodeURIComponent(u);
+  }
+  return 'https://www.instagram.com/p/' + pid + '/embed/';
+}
+function profileUrl(d) {
+  if (d.plat === 'TT') return 'https://www.tiktok.com/@' + d.competitor;
+  if (d.plat === 'FB') return /^[0-9]+$/.test(d.competitor)
+    ? 'https://www.facebook.com/profile.php?id=' + d.competitor
+    : 'https://www.facebook.com/' + d.competitor + '/';
+  return 'https://www.instagram.com/' + d.competitor + '/';
+}
+const PLAT_NAME = { IG: 'Instagram', TT: 'TikTok', FB: 'Facebook' };
 
 async function setStatus(d, val) {
   try {
@@ -578,11 +607,12 @@ function card(d, idx) {
   const hook = lines[0] || '';
   const tr = (d.transcript && d.transcript !== '(转录失败)' && d.transcript !== '(无口播内容)') ? d.transcript : '';
   el.innerHTML = `
-    <div class="embed" data-pid="${d.id}"><div class="ph"><svg class="ic"><use href="#i-${typeIcon}"/></svg></div></div>
+    <div class="embed" data-pid="${d.id}" data-plat="${d.plat}" data-url="${esc(d.url)}"><div class="ph"><svg class="ic"><use href="#i-${typeIcon}"/></svg></div></div>
     <div class="meta">
       <div class="row1">
         <span class="handle" title="拖到上方 tab 即可归类">${I('grip')}</span>
-        <a class="who" href="https://www.instagram.com/${d.competitor}/" target="_blank">@${d.competitor}</a>
+        <a class="who" href="${profileUrl(d)}" target="_blank">@${d.competitor}</a>
+        ${d.plat && d.plat !== 'IG' ? '<span class="badge">' + (PLAT_NAME[d.plat] || d.plat) + '</span>' : ''}
         <span class="badge">${d.type || '-'}</span>
         ${days !== null && days <= 7 ? '<span class="badge bnew">' + I('star') + '新帖</span>' : ''}
         ${horse ? '<span class="badge bhorse">' + I('zap') + '黑马</span>' : ''}
@@ -605,7 +635,7 @@ function card(d, idx) {
         ${tr ? '<button class="abtn mic" title="复制视频口播逐字稿">' + I('mic') + '口播</button>' : ''}
         ${d.my ? '<button class="abtn minec" title="复制我的改写口播稿(可直接拍)">' + I('mic') + '我的稿</button>' : ''}
         <button class="abtn brief" title="复制拍摄 Brief(数据+Hook+AI拆解+我的稿+口播稿+文案)">${I('clip')}Brief</button>
-        <a class="abtn" href="${d.url}" target="_blank" title="打开 Instagram 原帖">${I('ext')}</a></div>
+        <a class="abtn" href="${d.url}" target="_blank" title="打开 ${PLAT_NAME[d.plat] || 'Instagram'} 原帖">${I('ext')}</a></div>
     </div>`;
   const capEl = el.querySelector('.cap');
   const restTxt = lines.slice(1).join('\\n');
@@ -1125,6 +1155,25 @@ document.querySelectorAll('.ntab').forEach(t => t.onclick = () => {
 });
 
 // ---- status write ----
+// IG / TikTok / Facebook links and official embed players
+function embedSrc(plat, pid, url) {
+  if (plat === 'TT') return 'https://www.tiktok.com/embed/v2/' + pid.replace('tt_', '');
+  if (plat === 'FB') {
+    const u = url || '';
+    const kind = (u.includes('/reel') || u.includes('/videos/') || u.includes('/watch')) ? 'video' : 'post';
+    return 'https://www.facebook.com/plugins/' + kind + '.php?show_text=true&href=' + encodeURIComponent(u);
+  }
+  return 'https://www.instagram.com/p/' + pid + '/embed/';
+}
+function profileUrl(d) {
+  if (d.plat === 'TT') return 'https://www.tiktok.com/@' + d.competitor;
+  if (d.plat === 'FB') return /^[0-9]+$/.test(d.competitor)
+    ? 'https://www.facebook.com/profile.php?id=' + d.competitor
+    : 'https://www.facebook.com/' + d.competitor + '/';
+  return 'https://www.instagram.com/' + d.competitor + '/';
+}
+const PLAT_NAME = { IG: 'Instagram', TT: 'TikTok', FB: 'Facebook' };
+
 async function setStatus(d, val) {
   try {
     const r = await fetch(SUPA + '/rest/v1/posts?post_id=eq.' + encodeURIComponent(d.id), {
@@ -1160,7 +1209,7 @@ function renderWork() {
   if (!shoot.length) sl.innerHTML = '<div class="none">队列是空的 — Marketer 去爆款雷达挑几条拖进「拍摄中」</div>';
   shoot.forEach(d => {
     const r = document.createElement('div'); r.className = 'row';
-    r.innerHTML = '<a class="who2" href="https://www.instagram.com/' + d.competitor + '/" target="_blank">@' + esc(d.competitor) + '</a>'
+    r.innerHTML = '<a class="who2" href="' + profileUrl(d) + '" target="_blank">@' + esc(d.competitor) + '</a>'
       + ((d.x || 0) >= 2 ? '<span class="xb">×' + d.x + '</span>' : '')
       + '<span class="hookline">' + esc(firstLine(d.caption)) + '</span>'
       + '<a class="pill" href="' + d.url + '" target="_blank">' + I('ext') + '原帖</a>'
@@ -1178,7 +1227,7 @@ function renderWork() {
   picks.forEach(d => {
     const r = document.createElement('div'); r.className = 'row';
     r.innerHTML = '<span class="xb">×' + d.x + '</span>'
-      + '<a class="who2" href="https://www.instagram.com/' + d.competitor + '/" target="_blank">@' + esc(d.competitor) + '</a>'
+      + '<a class="who2" href="' + profileUrl(d) + '" target="_blank">@' + esc(d.competitor) + '</a>'
       + '<span class="hookline">' + esc(firstLine(d.caption))
       + '<small>🔥' + d.score + ' · ER ' + d.er + '% · 💬' + fmt(d.comments) + '</small></span>'
       + '<a class="pill" href="' + d.url + '" target="_blank">' + I('ext') + '原帖</a>'
